@@ -24,7 +24,7 @@ type Group struct {
 		started bool
 	}
 
-	termCh chan struct{}
+	termCh chan error
 	errChs []chan error
 }
 
@@ -63,23 +63,26 @@ func (g *Group) Start(ctx context.Context, opts ...Option) error {
 	ctx, cancel := context.WithCancel(ctx)
 
 	g.serversMu.RLock()
-	g.termCh = make(chan struct{}, len(g.serversMu.servers))
+	g.termCh = make(chan error, len(g.serversMu.servers))
 	g.errChs = make([]chan error, len(g.serversMu.servers))
 	for i, s := range g.serversMu.servers {
 		g.errChs[i] = make(chan error, 1)
 
 		go func(i int, s Server) {
 			err := s.Start(ctx)
-			g.termCh <- struct{}{}
+			g.termCh <- err
 			g.errChs[i] <- err
 		}(i, s)
 	}
 	g.serversMu.RUnlock()
 
-	var aborted bool
+	var (
+		aborted  bool
+		abortErr error
+	)
 	select {
 	case <-ctx.Done():
-	case <-g.termCh:
+	case abortErr = <-g.termCh:
 		aborted = true
 	}
 
@@ -106,6 +109,11 @@ func (g *Group) Start(ctx context.Context, opts ...Option) error {
 
 	select {
 	case <-termCtx.Done():
+		// Keep the error of the server that aborted the group, which stop would have returned
+		// if it had finished in time.
+		if aborted && abortErr != nil {
+			return errors.Join(ErrTerminationTimeout, fmt.Errorf("aborted: %w", abortErr))
+		}
 		return ErrTerminationTimeout
 	case err, ok := <-termErrCh:
 		if ok && err != nil {

@@ -165,6 +165,36 @@ func TestGroupErrorTerminationTimeout(t *testing.T) {
 	}
 }
 
+func TestGroupErrorTerminationTimeoutAfterAborted(t *testing.T) {
+	t.Parallel()
+
+	errStart := errors.New("failed to start server")
+
+	var g servergroup.Group
+
+	g.Add(servergroup.ServerFunc(func(_ context.Context) error {
+		return errStart
+	}))
+	g.Add(&stoppableServer{
+		start: func(ctx context.Context) error {
+			<-ctx.Done()
+			return nil
+		},
+		stop: func(_ context.Context) error {
+			time.Sleep(2 * time.Millisecond)
+			return nil
+		},
+	})
+
+	err := g.Start(context.Background(), servergroup.WithTerminationTimeout(1*time.Millisecond))
+	if !errors.Is(err, servergroup.ErrTerminationTimeout) {
+		t.Errorf("want a termination timeout error, got `%v`", err)
+	}
+	if !errors.Is(err, errStart) {
+		t.Errorf("want the error of the aborted server, got `%v`", err)
+	}
+}
+
 func TestGroupStartTwice(t *testing.T) {
 	t.Parallel()
 
